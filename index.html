@@ -14,10 +14,10 @@
 <link rel="apple-touch-icon" sizes="180x180" href="icone.png?v=2">
 <link rel="icon" sizes="512x512" href="icone-512.png?v=2">
 <style>
-  html, body { margin: 0; height: 100%; background: #12181b; overflow: hidden; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100lvh; background: #12181b; overflow: hidden; -webkit-tap-highlight-color: transparent; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif; color: #fff; }
   .sonde { position: fixed; top: 0; left: 0; width: 0; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); visibility: hidden; pointer-events: none; }
-  iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; background: #12181b; opacity: 0; transition: opacity .35s ease; }
+  iframe { position: fixed; top: 0; left: 0; width: 100vw; height: 100lvh; border: 0; background: #12181b; opacity: 0; transition: opacity .35s ease; }
   iframe.pret { opacity: 1; }
   .ecran { position: fixed; inset: 0; display: grid; place-items: center; text-align: center; padding: 24px; }
   .logo { font-size: 30px; font-weight: 800; letter-spacing: .32em; margin-left: .32em; }
@@ -48,11 +48,18 @@
   function lireCle(t) { var m = String(t || '').match(/[#?&]k=([0-9a-f]{64})/i) || String(t || '').match(/^([0-9a-f]{64})$/i); return m ? m[1] : null; }
   var cle = lireCle(location.hash);
   try { if (cle) localStorage.setItem('cleWhoop', cle); else cle = localStorage.getItem('cleWhoop'); } catch (e) { }
+  /* écran d'accueil iOS : on prend toute la hauteur réelle de l'écran (sinon une bande reste en bas) */
+  function taille(f) {
+    var h = window.innerHeight;
+    if (navigator.standalone) { var portrait = window.innerWidth < window.innerHeight; h = Math.max(h, portrait ? screen.height : screen.width); }
+    f.style.height = h + 'px'; document.body.style.height = h + 'px';
+  }
   function ouvrir(k) {
     if (location.hash !== '#k=' + k) history.replaceState(null, '', location.pathname + '#k=' + k);
     var f = document.createElement('iframe');
     f.src = APP + '?k=' + k;
     f.allow = 'clipboard-write';
+    taille(f); window.addEventListener('resize', function () { taille(f); }); window.addEventListener('orientationchange', function () { setTimeout(function () { taille(f); }, 300); });
     f.onload = function () { f.className = 'pret'; setTimeout(function () { var c = document.getElementById('chargement'); if (c) c.remove(); }, 350); };
     document.body.appendChild(f);
   }
