@@ -42,9 +42,74 @@
 <script>
   var APP = 'https://script.google.com/macros/s/AKfycbwxBSCJk336YCyk0VmnvyjdI7_v3b6IRMOVsshHuzAIJ_pbF8O39KxSHpL-cPs97-ebUg/exec';
   var sources = [], F = null, clavierOuvert = false;
-  function marges() { var c = getComputedStyle(document.getElementById('sonde')); return { whoop: 'marges', t: parseFloat(c.paddingTop) || 0, b: clavierOuvert ? 0 : (parseFloat(c.paddingBottom) || 0), clavier: clavierOuvert }; }
+  var DICTEE_OK = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && (window.AudioContext || window.webkitAudioContext || window.MediaRecorder));
+  function marges() { var c = getComputedStyle(document.getElementById('sonde')); return { whoop: 'marges', t: parseFloat(c.paddingTop) || 0, b: clavierOuvert ? 0 : (parseFloat(c.paddingBottom) || 0), clavier: clavierOuvert, dicter: DICTEE_OK }; }
   function envoyerMarges() { var m = marges(); sources.forEach(function (s) { try { s.postMessage(m, '*'); } catch (e) { } }); }
   window.addEventListener('message', function (e) { if (e.data && e.data.whoop === 'marges?' && e.source) { if (sources.indexOf(e.source) < 0) sources.push(e.source); e.source.postMessage(marges(), '*'); } });
+  /* dictée : l'appli (Apps Script) n'a pas le droit d'utiliser le micro, alors c'est cette page qui enregistre
+     puis renvoie l'audio (WAV 16 kHz mono) à l'appli, qui le fait transcrire. */
+  var REC = null;
+  function envoyerA(src, m) { try { src.postMessage(m, '*'); } catch (e) { } }
+  function vers64(octets) { var s = '', pas = 0x8000; for (var i = 0; i < octets.length; i += pas) s += String.fromCharCode.apply(null, octets.subarray(i, i + pas)); return btoa(s); }
+  function enWav(morceaux, taux) {
+    var n = 0; morceaux.forEach(function (m) { n += m.length; });
+    var cible = 16000, r = taux / cible, lg = Math.floor(n / r), pcm = new Int16Array(lg), tout = new Float32Array(n), o = 0;
+    morceaux.forEach(function (m) { tout.set(m, o); o += m.length; });
+    for (var i = 0; i < lg; i++) { var a = Math.floor(i * r), b = Math.min(n, Math.floor((i + 1) * r)), s = 0, k = 0; for (var j = a; j < b; j++) { s += tout[j]; k++; } var v = k ? s / k : 0; v = Math.max(-1, Math.min(1, v)); pcm[i] = v < 0 ? v * 0x8000 : v * 0x7fff; }
+    var buf = new ArrayBuffer(44 + pcm.length * 2), d = new DataView(buf), ec = function (p, t) { for (var q = 0; q < t.length; q++) d.setUint8(p + q, t.charCodeAt(q)); };
+    ec(0, 'RIFF'); d.setUint32(4, 36 + pcm.length * 2, true); ec(8, 'WAVE'); ec(12, 'fmt '); d.setUint32(16, 16, true); d.setUint16(20, 1, true); d.setUint16(22, 1, true);
+    d.setUint32(24, cible, true); d.setUint32(28, cible * 2, true); d.setUint16(32, 2, true); d.setUint16(34, 16, true); ec(36, 'data'); d.setUint32(40, pcm.length * 2, true);
+    new Int16Array(buf, 44).set(pcm);
+    return new Uint8Array(buf);
+  }
+  function lacherMicro(r) { try { r.flux.getTracks().forEach(function (t) { t.stop(); }); } catch (e) { } try { if (r.proc) r.proc.disconnect(); if (r.noeud) r.noeud.disconnect(); if (r.ctx) r.ctx.close(); } catch (e) { } clearTimeout(r.max); }
+  function demarrerDictee(src) {
+    if (REC) { lacherMicro(REC); REC = null; }
+    navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } }).then(function (flux) {
+      var r = REC = { src: src, flux: flux, morceaux: [], mode: 'wav' };
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) {
+        try {
+          r.ctx = new AC(); r.noeud = r.ctx.createMediaStreamSource(flux); r.proc = r.ctx.createScriptProcessor(4096, 1, 1);
+          r.proc.onaudioprocess = function (ev) { if (REC === r) r.morceaux.push(new Float32Array(ev.inputBuffer.getChannelData(0))); };
+          r.noeud.connect(r.proc); r.proc.connect(r.ctx.destination); if (r.ctx.resume) r.ctx.resume();
+        } catch (e) { r.ctx = null; }
+      }
+      /* si le son ne démarre pas (iPhone sans geste sur cette page), on passe par MediaRecorder */
+      setTimeout(function () {
+        if (REC !== r || (r.ctx && r.ctx.state === 'running' && r.morceaux.length)) return;
+        if (!window.MediaRecorder) return;
+        try { r.mode = 'mr'; r.bouts = []; r.mr = new MediaRecorder(flux); r.mr.ondataavailable = function (ev) { if (ev.data && ev.data.size) r.bouts.push(ev.data); }; r.mr.start(1000); } catch (e) { r.mode = 'wav'; }
+      }, 700);
+      r.max = setTimeout(function () { if (REC === r) arreterDictee(true); }, 120000);
+      envoyerA(src, { whoop: 'dictee', etat: 'ecoute' });
+    }).catch(function (e) {
+      envoyerA(src, { whoop: 'dictee', etat: 'erreur', msg: e && e.name === 'NotAllowedError' ? 'Micro refusé : autorise-le pour WHOOP (Réglages › Safari › Micro) puis réessaie.' : 'Micro indisponible sur cet appareil.' });
+    });
+  }
+  function arreterDictee(envoyer) {
+    var r = REC; if (!r) return; REC = null;
+    if (!envoyer) { if (r.mr && r.mr.state !== 'inactive') try { r.mr.stop(); } catch (e) { } lacherMicro(r); return; }
+    if (r.mode === 'mr' && r.mr) {
+      r.mr.onstop = function () {
+        lacherMicro(r);
+        var blob = new Blob(r.bouts, { type: r.mr.mimeType || 'audio/mp4' }), lect = new FileReader();
+        lect.onload = function () { var t = String(lect.result || ''); envoyerA(r.src, { whoop: 'dictee', etat: 'fini', b64: t.slice(t.indexOf(',') + 1), mime: (r.mr.mimeType || 'audio/mp4').split(';')[0] }); };
+        lect.readAsDataURL(blob);
+      };
+      try { r.mr.stop(); } catch (e) { r.mr.onstop(); }
+      return;
+    }
+    var taux = r.ctx ? r.ctx.sampleRate : 44100; lacherMicro(r);
+    if (!r.morceaux.length) { envoyerA(r.src, { whoop: 'dictee', etat: 'fini', b64: '' }); return; }
+    envoyerA(r.src, { whoop: 'dictee', etat: 'fini', b64: vers64(enWav(r.morceaux, taux)), mime: 'audio/wav' });
+  }
+  window.addEventListener('message', function (e) {
+    var d = e.data; if (!d || d.whoop !== 'dicter' || !e.source) return;
+    if (d.action === 'start') demarrerDictee(e.source);
+    else if (d.action === 'stop') arreterDictee(true);
+    else arreterDictee(false);
+  });
   window.addEventListener('resize', envoyerMarges);
   /* clavier : l'appli se cale exactement sur la zone visible au-dessus du clavier (et de sa barre ^ v ✓) */
   function suivreClavier() {
